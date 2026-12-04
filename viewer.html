@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Демонстрация экрана</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  body { margin: 0; background: #111; color: #eee; font-family: sans-serif; }
+  .bar { padding: 8px 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  #st { flex: 1; min-width: 140px; font-size: 14px; }
+  button { padding: 8px 12px; border: 0; border-radius: 8px; background: #2c3e50; color: #fff; }
+  button.red { background: #c0392b; }
+  button.green { background: #27ae60; }
+  input { flex: 1; min-width: 120px; padding: 8px; border-radius: 8px; border: 0; }
+  canvas { width: 100%; display: block; touch-action: none; }
+  #ctl-bar { display: none; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <span id="st">Ожидание трансляции…</span>
+  <button id="btnCtl" class="green">Запросить управление</button>
+  <button id="stop" class="red">Остановить</button>
+</div>
+<canvas id="c"></canvas>
+<div class="bar" id="ctl-bar">
+  <input id="txt" placeholder="Текст для ввода на ПК">
+  <button id="sendTxt">Отправить</button>
+  <button data-key="enter">Enter</button>
+  <button data-key="backspace">⌫</button>
+  <button data-key="escape">Esc</button>
+  <button data-key="tab">Tab</button>
+</div>
+<script>
+  const tg = Telegram.WebApp;
+  tg.ready();
+  tg.expand();
+
+  const cv = document.getElementById('c');
+  const ctx = cv.getContext('2d');
+  const st = document.getElementById('st');
+  const btnCtl = document.getElementById('btnCtl');
+  const ctlBar = document.getElementById('ctl-bar');
+
+  let controlOn = false;
+  let waiting = false;
+
+  const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/viewer');
+  ws.onopen = () => ws.send(JSON.stringify({ initData: tg.initData }));
+  ws.onclose = () => { st.textContent = 'Отключено'; };
+
+  function sendMsg(o) { if (ws.readyState === 1) ws.send(JSON.stringify(o)); }
+  function sendInput(o) { if (controlOn) sendMsg(Object.assign({ type: 'input' }, o)); }
+
+  function renderControl() {
+    btnCtl.textContent = controlOn ? 'Выключить управление' : (waiting ? 'Ждём подтверждения на ПК…' : 'Запросить управление');
+    btnCtl.className = controlOn ? 'red' : 'green';
+    ctlBar.style.display = controlOn ? 'flex' : 'none';
+  }
+
+  ws.onmessage = async (e) => {
+    if (typeof e.data === 'string') {
+      const m = JSON.parse(e.data);
+      if (m.type === 'stopped') { st.textContent = 'Трансляция остановлена'; controlOn = false; waiting = false; renderControl(); }
+      if (m.type === 'control') { controlOn = m.on; waiting = false; renderControl(); }
+      return;
+    }
+    const bmp = await createImageBitmap(new Blob([e.data], { type: 'image/jpeg' }));
+    cv.width = bmp.width;
+    cv.height = bmp.height;
+    ctx.drawImage(bmp, 0, 0);
+    st.textContent = controlOn ? 'Идёт трансляция, управление включено' : 'Идёт трансляция';
+  };
+
+  btnCtl.onclick = () => {
+    if (controlOn) { sendMsg({ type: 'stop_control' }); return; }
+    waiting = true; renderControl();
+    sendMsg({ type: 'request_control' });
+  };
+  document.getElementById('stop').onclick = () => sendMsg({ type: 'stop' });
+
+  // координаты 0..1 внутри картинки экрана
+  function pos(e) {
+    const r = cv.getBoundingClientRect();
+    return {
+      x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)),
+      y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)),
+    };
+  }
+
+  let lastMove = 0;
+  cv.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    cv.setPointerCapture(e.pointerId);
+    sendInput(Object.assign({ kind: 'down', button: e.button === 2 ? 2 : 0 }, pos(e)));
+  });
+  cv.addEventListener('pointerup', (e) => {
+    sendInput(Object.assign({ kind: 'up', button: e.button === 2 ? 2 : 0 }, pos(e)));
+  });
+  cv.addEventListener('pointermove', (e) => {
+    const now = performance.now();
+    if (now - lastMove < 33) return;   // не чаще ~30 раз в секунду
+    lastMove = now;
+    sendInput(Object.assign({ kind: 'move' }, pos(e)));
+  });
+  cv.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    sendInput({ kind: 'wheel', steps: e.deltaY < 0 ? 1 : -1 });
+  }, { passive: false });
+  cv.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  document.getElementById('sendTxt').onclick = () => {
+    const t = document.getElementById('txt');
+    if (t.value) { sendInput({ kind: 'text', text: t.value }); t.value = ''; }
+  };
+  document.querySelectorAll('button[data-key]').forEach((b) => {
+    b.onclick = () => sendInput({ kind: 'key', key: b.dataset.key });
+  });
+</script>
+</body>
+</html>
