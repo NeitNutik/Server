@@ -58,14 +58,17 @@ def check_init_data(init_data: str):
 
 # ------------------------------------------------------------ клиент (C++ программа)
 async def ws_client(request: web.Request):
-    owner = DEVICES.get(request.query.get("token", ""))
+    token = request.query.get("token", "")
+    owner = DEVICES.get(token)
     if owner is None:
+        print(f"[client] ОТКЛОНЁН: токен не найден в DEVICES (длина токена: {len(token)})", flush=True)
         return web.Response(status=403)
     owner = int(owner)
 
     ws = web.WebSocketResponse(max_msg_size=8 * 1024 * 1024, heartbeat=20)
     await ws.prepare(request)
     clients[owner] = ws
+    print(f"[client] подключён, владелец {owner}", flush=True)
     try:
         async for msg in ws:
             if msg.type == WSMsgType.BINARY:
@@ -205,6 +208,7 @@ async def cmd_screen(m: Message):
         return
     ws = clients.get(uid)
     if ws is None or ws.closed:
+        print(f"[bot] /screen от {uid}: клиент не подключён, подключены владельцы: {list(clients)}", flush=True)
         await m.answer("Компьютер не в сети. Запустите клиент на ПК.")
         return
 
@@ -220,6 +224,7 @@ async def cmd_screen(m: Message):
 
 # ------------------------------------------------------------ запуск
 async def main():
+    print(f"[start] устройств в DEVICES: {len(DEVICES)}, владельцы: {sorted(OWNERS)}", flush=True)
     app = web.Application()
     app.add_routes([
         web.get("/ws/client", ws_client),
